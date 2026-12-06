@@ -80,17 +80,21 @@ export async function onRequestGet(context) {
     try {
       const r2Result = await getGyodokFromR2(env, gyodokNo, zipFileName);
       if (r2Result && r2Result.buffer) {
+        const responseHeaders = {
+          ...corsHeaders,
+          'Content-Type': r2Result.contentType,
+          'Content-Disposition': `attachment; filename="${r2Result.fileName}"; filename*=UTF-8''${encodeURIComponent(r2Result.fileName)}`,
+          'X-Target-Gyodok-No': String(gyodokNo),
+          'X-Zip-File-Name': encodeURIComponent(r2Result.fileName),
+          'Cache-Control': 'public, max-age=86400',
+          'X-Storage-Source': 'Cloudflare-R2',
+        };
+        if (r2Result.matchedKey) {
+          responseHeaders['X-Matched-Key'] = encodeURIComponent(r2Result.matchedKey);
+        }
         return new Response(r2Result.buffer, {
           status: 200,
-          headers: {
-            ...corsHeaders,
-            'Content-Type': r2Result.contentType,
-            'Content-Disposition': `attachment; filename="${r2Result.fileName}"; filename*=UTF-8''${encodeURIComponent(r2Result.fileName)}`,
-            'X-Target-Gyodok-No': String(gyodokNo),
-            'X-Zip-File-Name': encodeURIComponent(r2Result.fileName),
-            'Cache-Control': 'public, max-age=86400',
-            'X-Storage-Source': 'Cloudflare-R2',
-          },
+          headers: responseHeaders,
         });
       }
     } catch (r2Err) {

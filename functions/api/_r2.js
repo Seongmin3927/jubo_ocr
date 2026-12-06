@@ -112,6 +112,41 @@ export async function getHymnFromR2(env, hymnNo) {
 }
 
 /**
+ * 파일명 맨 앞의 교독문 번호가 요청 번호와 정확히 일치하는지 검사
+ * (예: "116번 (구주강림-2).pptx" -> 116만 매칭, "050번 (시편 116편).pptx" -> 50만 매칭)
+ * @param {string} objectKey R2 오브젝트 키
+ * @param {number|string} gyodokNo 교독문 번호 (1~137)
+ * @returns {boolean}
+ */
+export function matchesGyodokNumber(objectKey, gyodokNo) {
+  const n = parseInt(gyodokNo, 10);
+  if (isNaN(n) || n < 1) return false;
+
+  const baseName = String(objectKey || '').split('/').pop().trim();
+  const lower = baseName.toLowerCase();
+  if (!lower.endsWith('.pptx') && !lower.endsWith('.ppt')) return false;
+
+  const leadingRegex = new RegExp(`^(?:(?:개역개정판?|성시)?\\s*교독문[\\s_-]*)?0*${n}(?:번)?(?=$|[\\s_.\\-(])`, 'i');
+  return leadingRegex.test(baseName);
+}
+
+async function fetchMatchedPptxResult(bucket, key, n) {
+  const obj = await bucket.get(key);
+  if (!obj) return null;
+  const buffer = await obj.arrayBuffer();
+  const ext = key.toLowerCase().endsWith('.ppt') ? 'ppt' : 'pptx';
+  return {
+    buffer,
+    fileName: `교독문_${n}번.${ext}`,
+    contentType: ext === 'ppt'
+      ? 'application/vnd.ms-powerpoint'
+      : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    isZip: false,
+    matchedKey: key
+  };
+}
+
+/**
  * R2 버킷에서 교독문 ZIP/PPTX 파일 조회 및 다운로드
  * @param {object} env Cloudflare Functions Environment
  * @param {number|string} gyodokNo 교독문 번호 (1~137)
@@ -119,6 +154,7 @@ export async function getHymnFromR2(env, hymnNo) {
  */
 export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
   const n = parseInt(gyodokNo, 10);
+  const numStr3 = String(n).padStart(3, '0');
   const gyodokBucket =
     env.R2_GYODOK ||
     env['doore-resourse-kyodoke'] ||
@@ -135,7 +171,19 @@ export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
 
   // 1. R2 버킷 바인딩 사용 (우선 순위 1)
   if (gyodokBucket && typeof gyodokBucket.get === 'function') {
-    // 1-A. 분할 ZIP 파일 직접 조회
+    // 1-A. 개별 PPTX 파일 접두사 빠른 조회 (예: "116번 ...")
+    if (typeof gyodokBucket.list === 'function' && !isNaN(n) && n >= 1) {
+      const prefixListed = await gyodokBucket.list({ prefix: `${numStr3}번`, limit: 20 });
+      if (prefixListed && Array.isArray(prefixListed.objects)) {
+        const fastMatch = prefixListed.objects.find(o => matchesGyodokNumber(o.key, n));
+        if (fastMatch) {
+          const result = await fetchMatchedPptxResult(gyodokBucket, fastMatch.key, n);
+          if (result) return result;
+        }
+      }
+    }
+
+    // 1-B. 분할 ZIP 파일 직접 조회
     for (const name of candidateZipNames) {
       const obj = await gyodokBucket.get(name);
       if (obj) {
@@ -149,7 +197,7 @@ export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
       }
     }
 
-    // 1-B. 파일명 또는 폴더 구조 탐색
+    // 1-C. 파일명 또는 폴더 구조 전체 탐색
     if (typeof gyodokBucket.list === 'function') {
       const listed = await gyodokBucket.list({ limit: 1000 });
       if (listed && Array.isArray(listed.objects)) {
@@ -168,29 +216,11 @@ export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
           }
         }
 
-        // 혹시 개별 PPTX 파일로 풀어서 올렸을 경우 매칭 탐색
-        const numStr = String(n);
-        const numStr3 = numStr.padStart(3, '0');
-        const matchedPptx = listed.objects.find(o => {
-          const k = o.key.toLowerCase();
-          if (!k.endsWith('.pptx') && !k.endsWith('.ppt')) return false;
-          return k.includes(`교독문_${numStr}`) || k.includes(`교독문 ${numStr}`) || k.includes(`교독문${numStr}`) || k.includes(`${numStr3}`);
-        });
-
+        // 개별 PPTX 파일 매칭 탐색 (파일명 맨 앞 번호 기준 엄격 매칭)
+        const matchedPptx = listed.objects.find(o => matchesGyodokNumber(o.key, n));
         if (matchedPptx) {
-          const obj = await gyodokBucket.get(matchedPptx.key);
-          if (obj) {
-            const buffer = await obj.arrayBuffer();
-            const ext = matchedPptx.key.toLowerCase().endsWith('.ppt') ? 'ppt' : 'pptx';
-            return {
-              buffer,
-              fileName: `교독문_${n}번.${ext}`,
-              contentType: ext === 'ppt'
-                ? 'application/vnd.ms-powerpoint'
-                : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-              isZip: false
-            };
-          }
+          const result = await fetchMatchedPptxResult(gyodokBucket, matchedPptx.key, n);
+          if (result) return result;
         }
       }
     }

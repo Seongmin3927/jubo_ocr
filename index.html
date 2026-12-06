@@ -6165,26 +6165,15 @@
             const zip = await JSZip.loadAsync(zipBuffer);
             const fileNames = Object.keys(zip.files);
 
-            const numStr = String(n);
-            const numStr3 = numStr.padStart(3, '0');
-            const numStr2 = numStr.padStart(2, '0');
-
-            let matchedFileName = fileNames.find(f => {
+            // 괄호 안의 성경 장수(예: "(시편 116편)") 오탐 방지를 위해 순수 파일명 맨 앞 번호만 엄격히 매칭
+            const leadingRegex = new RegExp(`^(?:(?:개역개정판?|성시)?\\s*교독문[\\s_-]*)?0*${n}(?:번)?(?=$|[\\s_.\\-(])`, 'i');
+            const matchedFileName = fileNames.find(f => {
                 if (f.startsWith('__MACOSX/') || f.endsWith('/')) return false;
-                const lower = f.toLowerCase();
+                const baseName = f.split('/').pop().trim();
+                const lower = baseName.toLowerCase();
                 if (!lower.endsWith('.pptx') && !lower.endsWith('.ppt')) return false;
-
-                const regex = new RegExp(`(^|[^0-9])(${numStr}|${numStr2}|${numStr3})([^0-9]|$)`);
-                return regex.test(f);
+                return leadingRegex.test(baseName);
             });
-
-            if (!matchedFileName) {
-                matchedFileName = fileNames.find(f => {
-                    if (f.startsWith('__MACOSX/') || f.endsWith('/')) return false;
-                    const lower = f.toLowerCase();
-                    return (lower.endsWith('.pptx') || lower.endsWith('.ppt')) && f.includes(numStr);
-                });
-            }
 
             if (!matchedFileName) {
                 throw new Error(`ZIP 파일(${zipFileName}) 내에서 교독문 ${n}번에 해당하는 PPTX 파일을 찾을 수 없습니다.`);
