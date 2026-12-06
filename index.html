@@ -2255,10 +2255,10 @@
                                 <div class="hub-card-icon"><i class="fa-solid fa-file-lines"></i></div>
                                 <div>
                                     <h3 class="hub-card-title">교독문 PPT</h3>
-                                    <span class="hub-card-tag">분할 ZIP 실시간 압축 해제</span>
+                                    <span class="hub-card-tag">Cloudflare R2 직접 다운로드</span>
                                 </div>
                             </div>
-                            <p class="hub-card-desc" style="min-height: auto; margin-bottom: 10px;">주보의 성시교독 번호를 파싱하여 교회 서버의 해당 분할 ZIP에서 개별 교독문 PPTX를 실시간 추출 및 다운로드합니다.</p>
+                            <p class="hub-card-desc" style="min-height: auto; margin-bottom: 10px;">주보의 성시교독 번호(1~137번)를 정밀 파싱하여 Cloudflare R2 스토리지에서 일치하는 교독문 PPTX를 직접 다운로드합니다.</p>
 
                             <div class="hub-card-meta" style="margin-bottom: 10px; padding: 8px 10px;">
                                 <div class="hub-meta-item">
@@ -2266,8 +2266,8 @@
                                     <span id="summaryGyodokNo" style="font-weight: 700; color: #2563eb;">-</span>
                                 </div>
                                 <div class="hub-meta-item">
-                                    <strong>대상 분할 ZIP:</strong> 
-                                    <span id="summaryGyodokZip" style="font-size: 0.8rem; color: #64748b;">-</span>
+                                    <strong>대상 파일:</strong> 
+                                    <span id="summaryGyodokFile" style="font-size: 0.8rem; color: #334155; font-weight: 600;">-</span>
                                 </div>
                             </div>
 
@@ -2562,6 +2562,7 @@
             detectedWorshipDate = '';
             isHymnManuallyEdited = false;
             detectedHymnNumbers = [];
+            isGyodokManuallyEdited = false;
             detectedGyodokNo = null;
             imageInput.value = '';
             preview.src = '';
@@ -3049,7 +3050,93 @@
         let currentSundayType = "일반 주일";
         let detectedWorshipDate = '';
         let isHymnManuallyEdited = false;
+        let isGyodokManuallyEdited = false;
         let detectedGyodokNo = null;
+
+        // ===================================================
+        // 교독문(1~137번) 표준 파일명 매니페스트 및 안전 파싱/검증 유틸
+        // ===================================================
+        const GYODOK_TITLES = Object.freeze([
+            '', // 1-based index
+            '시편 1편', '시편 2편', '시편 4편', '시편 5편', '시편 8편',
+            '시편 10편', '시편 13편', '시편 14편', '시편 15편', '시편 16편',
+            '시편 17편', '시편 19편', '시편 23편', '시편 24편', '시편 27편',
+            '시편 28편', '시편 29편', '시편 31편', '시편 32편', '시편 33편',
+            '시편 34편', '시편 37편', '시편 43편', '시편 46편', '시편 47편',
+            '시편 50편', '시편 51편', '시편 63편', '시편 65편', '시편 67편',
+            '시편 68편', '시편 71편', '시편 72편', '시편 81편', '시편 84편',
+            '시편 90편', '시편 91편', '시편 92편', '시편 95편', '시편 96편',
+            '시편 97편', '시편 98편', '시편 99편', '시편 100편', '시편 103편',
+            '시편 104편', '시편 105편', '시편 106편', '시편 108편', '시편 116편',
+            '시편 118편', '시편 119편', '시편 121편', '시편 126편', '시편 127편',
+            '시편 128편', '시편 130편', '시편 133편', '시편 136편', '시편 139편',
+            '시편 142편', '시편 143편', '시편 145편', '시편 148편', '시편 149편',
+            '시편 150편', '잠언 3장', '이사야 40장-1', '이사야 40장-2', '이사야 42장',
+            '이사야 55장', '이사야 58장', '이사야 65장', '마태복음 5장', '마태복음 6장',
+            '요한복음 1장', '요한복음 3장', '요한복음 14장', '요한복음 15장', '고린도후서 4장',
+            '에베소서 4장', '빌립보서 2장', '빌립보서 4장', '히브리서 11장', '요한1서 4장',
+            '요한계시록 14장', '요한계시록 21장', '세례(침례)-1', '세례(침례)-2', '세례(침례)-3',
+            '성찬-1', '성찬-2', '새해-1', '새해-2', '가정주일',
+            '어린이주일', '청년주일', '어버이주일', '나라사랑-1', '나라사랑-2',
+            '나라사랑-3', '나라사랑-4', '나라사랑-5', '종교개혁주일', '감사절-1',
+            '감사절-2', '임직식-1', '임직식-2', '헌당예배', '선교주일',
+            '성서주일', '교회교육주일', '자연과환경', '이웃사랑', '구주강림-1',
+            '구주강림-2', '구주강림-3', '구주강림-4', '성탄절-1', '성탄절-2',
+            '주현절-1', '주현절-2', '주현절-3', '사순절-1', '사순절-2',
+            '사순절-3', '사순절-4', '사순절-5', '종려주일', '고난주간-1',
+            '고난주간-2', '고난주간-3', '부활절-1', '부활절-2', '성령강림-1',
+            '성령강림-2', '삼위일체'
+        ]);
+
+        function getGyodokFileName(gyodokNo) {
+            const n = parseInt(gyodokNo, 10);
+            if (!Number.isInteger(n) || n < 1 || n > 137) return null;
+            const title = GYODOK_TITLES[n];
+            return title ? `${String(n).padStart(3, '0')}번 (${title}).pptx` : `${String(n).padStart(3, '0')}번.pptx`;
+        }
+
+        // 주보 텍스트에서 교독문 번호(1~137)만 안전하게 추출 ("(2부)", "(시편 116편)" 오추출 방지)
+        function extractGyodokNo(rawInput) {
+            if (rawInput === null || rawInput === undefined) return null;
+            if (typeof rawInput === 'number') {
+                return Number.isInteger(rawInput) && rawInput >= 1 && rawInput <= 137 ? rawInput : null;
+            }
+            const text = String(rawInput).trim();
+            if (!text) return null;
+
+            const pureNum = text.match(/^0*(\d{1,3})$/);
+            if (pureNum) {
+                const n = parseInt(pureNum[1], 10);
+                return n >= 1 && n <= 137 ? n : null;
+            }
+
+            const cleaned = text.replace(/[\[(]?\s*\d+\s*부\s*[\])]?/g, ' ');
+            const explicitMatch = cleaned.match(/(?:성시\s*교독|교독문|교독)[\s:.\-]*(?:제\s*)?0*(\d{1,3})(?!\d)\s*(?:번|편)?/);
+            if (explicitMatch) {
+                const n = parseInt(explicitMatch[1], 10);
+                if (n >= 1 && n <= 137) return n;
+            }
+
+            const withoutParens = cleaned.replace(/\([^)]*\)/g, ' ');
+            const numWithSuffix = withoutParens.match(/(?:^|[\s:])(?:제\s*)?0*(\d{1,3})(?!\d)\s*번/);
+            if (numWithSuffix) {
+                const n = parseInt(numWithSuffix[1], 10);
+                if (n >= 1 && n <= 137) return n;
+            }
+
+            return null;
+        }
+
+        // 서버가 반환한 R2 파일명의 맨 앞 교독문 번호와 요청 번호 일치 여부 이중 검증
+        function verifyMatchedGyodokKey(objectKey, expectedNo) {
+            const n = parseInt(expectedNo, 10);
+            if (!Number.isInteger(n) || n < 1 || n > 137) return false;
+            const baseName = String(objectKey || '').split('/').pop().trim();
+            const lower = baseName.toLowerCase();
+            if (!lower.endsWith('.pptx') && !lower.endsWith('.ppt')) return false;
+            const m = baseName.match(/^(?:(?:개역개정판?|성시)?\s*교독문[\s_-]*)?0*(\d{1,3})(?!\d)(?:번)?(?=$|[\s_.\-(])/i);
+            return m !== null && parseInt(m[1], 10) === n;
+        }
 
         // ===================================================
         // 주보 예배 일자 파싱 및 파일명 접두어(YYMMDD) 생성 함수
@@ -3157,6 +3244,8 @@
             }
             selectedFile = file;
             isHymnManuallyEdited = false;
+            isGyodokManuallyEdited = false;
+            detectedGyodokNo = null;
 
             // 1단계에서 주보 이미지를 드래그 앤 드롭(또는 파일 선택)하는 즉시 동적 앰비언트 테마 적용
             updateAmbientBackground(file, false);
@@ -3348,6 +3437,7 @@
         function updateDynamicItemKey(index, newKey) {
             if (currentDynamicItems[index]) {
                 currentDynamicItems[index].key = newKey.trim();
+                isGyodokManuallyEdited = false;
                 syncDynamicItemsToPptxForms(currentDynamicItems);
             }
         }
@@ -3355,6 +3445,7 @@
         function updateDynamicItemValue(index, newValue) {
             if (currentDynamicItems[index]) {
                 currentDynamicItems[index].value = newValue;
+                isGyodokManuallyEdited = false;
                 syncDynamicItemsToPptxForms(currentDynamicItems);
             }
         }
@@ -3362,6 +3453,7 @@
         function deleteDynamicRow(index) {
             if (index >= 0 && index < currentDynamicItems.length) {
                 currentDynamicItems.splice(index, 1);
+                isGyodokManuallyEdited = false;
                 renderDynamicItems(currentDynamicItems);
                 syncDynamicItemsToPptxForms(currentDynamicItems);
                 showToast('항목이 삭제되었습니다.');
@@ -3772,14 +3864,20 @@
             updateHymnsUI();
 
             // 교독문 번호 자동 감지 및 교독문 UI 갱신
-            let gyodokVal = ruleDefs[2].value || '';
-            if (!gyodokVal) {
-                const foundGyodokItem = items.find(it => /(?:교독문|성시교독|교독)/i.test(it.key || '') || /(?:교독문|성시교독)/i.test(it.value || ''));
-                if (foundGyodokItem) gyodokVal = (foundGyodokItem.value || '') + ' ' + (foundGyodokItem.key || '');
-            }
-            const gyodokNumMatch = gyodokVal.match(/\d+/);
-            if (gyodokNumMatch) {
-                detectedGyodokNo = parseInt(gyodokNumMatch[0], 10);
+            if (!isGyodokManuallyEdited) {
+                detectedGyodokNo = null;
+                let parsedGyodokNo = extractGyodokNo(ruleDefs[2].value || '');
+                if (parsedGyodokNo === null) {
+                    const foundGyodokItem = items.find(
+                        it => /(?:교독문|성시교독|교독)/i.test(it.key || '') || /(?:교독문|성시교독)/i.test(it.value || '')
+                    );
+                    if (foundGyodokItem) {
+                        parsedGyodokNo =
+                            extractGyodokNo(foundGyodokItem.value || '') ??
+                            extractGyodokNo(`${foundGyodokItem.key || ''} ${foundGyodokItem.value || ''}`);
+                    }
+                }
+                detectedGyodokNo = parsedGyodokNo;
             }
             updateGyodokUI();
 
@@ -4209,8 +4307,8 @@
                 const m2 = preGyodok.match(/찬송가\s*(\d+)\s*장/);
                 if (m2) r2 = '찬송가 ' + m2[1] + '장';
 
-                const m3 = rawText.match(/교독문\s*(\d+)\s*번/) || rawText.match(/교독문\s*(\d+)/);
-                if (m3) r3 = '교독문 ' + m3[1] + '번';
+                const m3No = extractGyodokNo(rawText);
+                if (m3No !== null) r3 = '교독문 ' + m3No + '번';
 
                 const bongheonIdx = lines.findIndex(l => l.replace(/\s+/g, '').includes('봉헌'));
                 const gyodokIdx = lines.findIndex(l => l.includes('교독문'));
@@ -4555,14 +4653,11 @@
             }
 
             // 3. {3번} 성시교독 [2부] (responsiveReading)
-            // 문서 전체에서 유일한 교독문 번호 정규식 매칭
+            // 문서 전체에서 유일한 교독문 번호 안전 추출
             let r3 = '';
-            const m3 = rawText.match(/교독문\s*(\d+)\s*번/);
-            if (m3) {
-                r3 = `교독문 ${m3[1]}번`;
-            } else {
-                const m3Alt = rawText.match(/교독문\s*(\d+)/);
-                if (m3Alt) r3 = `교독문 ${m3Alt[1]}번`;
+            const m3No = extractGyodokNo(rawText);
+            if (m3No !== null) {
+                r3 = `교독문 ${m3No}번`;
             }
 
             // 4. {4번} 두번째 찬송 [2부] (hymn2)
@@ -6031,48 +6126,28 @@
         });
 
         // ===================================================
-        // 교독문 (성시교독) 분할 ZIP 매핑 및 PPTX 실시간 압축 해제 다운로드 모듈
+        // 교독문 (성시교독) Cloudflare R2 직접 PPTX 다운로드 모듈
         // ===================================================
-        function getGyodokZipFileName(gyodokNo) {
-            const n = parseInt(gyodokNo, 10);
-            if (isNaN(n) || n < 1 || n > 137) return null;
-
-            if (n >= 1 && n <= 15) return '개역개정판 교독문 1~15.zip';
-            if (n >= 16 && n <= 30) return '개역개정판 교독문 16~30.zip';
-            if (n >= 31 && n <= 45) return '개역개정판 교독문 31~45.zip';
-            if (n >= 46 && n <= 60) return '개역개정판 교독문 46~60.zip';
-            if (n >= 61 && n <= 75) return '개역개정판 교독문 61~75.zip';
-            if (n >= 76 && n <= 90) return '개역개정판 교독문 76~90.zip';
-            if (n >= 91 && n <= 105) return '개역개정판 교독문 91~105.zip';
-            if (n >= 106 && n <= 120) {
-                if (n >= 119) return '개역개정판 교독문 119~130.zip';
-                return '개역개정판 교독문 106~120.zip';
-            }
-            if (n >= 121 && n <= 130) return '개역개정판 교독문 119~130.zip';
-            if (n >= 131 && n <= 137) return '개역개정판 교독문 131~137(완).zip';
-
-            return null;
-        }
-
         function updateGyodokUI() {
             const summaryGyodokNo = document.getElementById('summaryGyodokNo');
-            const summaryGyodokZip = document.getElementById('summaryGyodokZip');
+            const summaryGyodokFile = document.getElementById('summaryGyodokFile');
             const manualGyodokInput = document.getElementById('manualGyodokInput');
             const downloadGyodokBtn = document.getElementById('downloadGyodokBtn');
 
             if (!downloadGyodokBtn) return;
 
             if (detectedGyodokNo && detectedGyodokNo >= 1 && detectedGyodokNo <= 137) {
-                const zipName = getGyodokZipFileName(detectedGyodokNo);
+                const targetFileName = getGyodokFileName(detectedGyodokNo);
                 if (summaryGyodokNo) summaryGyodokNo.textContent = `${detectedGyodokNo}번`;
-                if (summaryGyodokZip) summaryGyodokZip.textContent = zipName || '-';
+                if (summaryGyodokFile) summaryGyodokFile.textContent = targetFileName || '-';
                 if (manualGyodokInput) manualGyodokInput.value = detectedGyodokNo;
 
                 downloadGyodokBtn.disabled = false;
                 downloadGyodokBtn.innerHTML = `<i class="fa-solid fa-file-arrow-down"></i> <span>교독문 ${detectedGyodokNo}번 PPTX 다운로드</span>`;
             } else {
                 if (summaryGyodokNo) summaryGyodokNo.textContent = '(감지되지 않음)';
-                if (summaryGyodokZip) summaryGyodokZip.textContent = '번호 입력 필요';
+                if (summaryGyodokFile) summaryGyodokFile.textContent = '번호 입력 필요';
+                if (manualGyodokInput) manualGyodokInput.value = '';
                 downloadGyodokBtn.disabled = true;
                 downloadGyodokBtn.innerHTML = `<i class="fa-solid fa-file-arrow-down"></i> <span>다운로드할 교독문 없음</span>`;
             }
@@ -6084,14 +6159,15 @@
 
         if (applyManualGyodokBtn && manualGyodokInput) {
             const applyHandler = () => {
-                const val = parseInt(manualGyodokInput.value.trim(), 10);
-                if (isNaN(val) || val < 1 || val > 137) {
+                const val = extractGyodokNo(manualGyodokInput.value.trim());
+                if (val === null) {
                     alert('유효한 교독문 번호(1번 ~ 137번)를 입력해 주세요.');
                     return;
                 }
                 detectedGyodokNo = val;
+                isGyodokManuallyEdited = true;
                 updateGyodokUI();
-                showToast(`교독문 번호가 ${val}번으로 설정되었습니다.`, 'success');
+                showToast(`교독문 대상이 "${getGyodokFileName(val)}"로 설정되었습니다.`, 'success');
             };
 
             applyManualGyodokBtn.addEventListener('click', applyHandler);
@@ -6103,91 +6179,40 @@
             });
         }
 
-        // 테이블 인라인 버튼에서 호출 시
-        window.triggerDownloadGyodokFromItem = function(index) {
-            if (!currentDynamicItems || !currentDynamicItems[index]) return;
-            const item = currentDynamicItems[index];
-            const text = (item.value || '') + ' ' + (item.key || '');
-            const m = text.match(/\d+/);
-            if (m) {
-                const no = parseInt(m[0], 10);
-                if (no >= 1 && no <= 137) {
-                    detectedGyodokNo = no;
-                    updateGyodokUI();
-                    downloadSingleGyodokPptx(no);
-                    return;
-                }
-            }
-            alert('유효한 교독문 번호(1~137)를 찾을 수 없습니다. 내용을 확인해주세요.');
-        };
-
-        // 분할 ZIP에서 단일 교독문 PPTX Blob 수신 함수
+        // Cloudflare R2에서 단일 교독문 PPTX Blob 직접 수신 함수
         async function fetchGyodokBlob(gyodokNo) {
-            const n = parseInt(gyodokNo, 10);
-            if (isNaN(n) || n < 1 || n > 137) {
+            const n = extractGyodokNo(gyodokNo);
+            if (n === null) {
                 throw new Error(`유효한 교독문 번호(1~137)가 아닙니다: ${gyodokNo}`);
             }
 
-            const zipFileName = getGyodokZipFileName(n);
-            if (!zipFileName) {
-                throw new Error(`교독문 ${n}번에 해당하는 분할 ZIP 파일을 찾을 수 없습니다.`);
-            }
-
-            // 1. Cloudflare Pages Function 프록시 API 호출하여 ZIP ArrayBuffer 수신
             const proxyUrl = `/api/download-gyodok?no=${encodeURIComponent(n)}`;
             const response = await fetch(proxyUrl);
 
             if (!response.ok) {
                 const errData = await response.json().catch(() => ({}));
-                const err = new Error(errData.error || `[HTTP ${response.status}] ${response.statusText || '교독문 ZIP 다운로드 실패'}`);
-                if (response.status === 401 || errData.isAuthFailure) {
-                    err.isAuthFailure = true;
-                }
-                throw err;
+                throw new Error(errData.error || `[HTTP ${response.status}] ${response.statusText || '교독문 PPTX 다운로드 실패'}`);
             }
 
-            const zipBuffer = await response.arrayBuffer();
-            const contentType = response.headers.get('content-type') || '';
-            const disposition = response.headers.get('content-disposition') || '';
-
-            // 만약 서버(R2 등)에서 이미 단일 PPT/PPTX 파일로 바로 내려온 경우 (ZIP 압축 해제 생략)
-            if (contentType.includes('presentation') || contentType.includes('powerpoint') || disposition.includes('.ppt')) {
-                const ext = (contentType.includes('presentation') || disposition.includes('.pptx')) ? 'pptx' : 'ppt';
-                const pptxBlob = new Blob([zipBuffer], { type: contentType || 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
-                return { blob: pptxBlob, fileName: `교독문_${n}번.${ext}` };
+            // 서버가 반환한 실제 R2 파일명 검증 (클라이언트 측 이중 방어)
+            const matchedKeyHeader = response.headers.get('x-matched-key');
+            const matchedKey = matchedKeyHeader ? decodeURIComponent(matchedKeyHeader) : '';
+            if (matchedKey && !verifyMatchedGyodokKey(matchedKey, n)) {
+                throw new Error(`교독문 번호 불일치 감지: 요청 ${n}번, 수신 파일 "${matchedKey}"`);
             }
 
-            // 2. JSZip으로 ZIP 파일 압축 해제 및 해당 번호 PPTX 탐색
-            if (typeof JSZip === 'undefined') {
-                throw new Error('JSZip 라이브러리가 로드되지 않았습니다.');
-            }
+            const fileName = matchedKey
+                ? matchedKey.split('/').pop().trim()
+                : getGyodokFileName(n);
 
-            const zip = await JSZip.loadAsync(zipBuffer);
-            const fileNames = Object.keys(zip.files);
-
-            // 괄호 안의 성경 장수(예: "(시편 116편)") 오탐 방지를 위해 순수 파일명 맨 앞 번호만 엄격히 매칭
-            const leadingRegex = new RegExp(`^(?:(?:개역개정판?|성시)?\\s*교독문[\\s_-]*)?0*${n}(?:번)?(?=$|[\\s_.\\-(])`, 'i');
-            const matchedFileName = fileNames.find(f => {
-                if (f.startsWith('__MACOSX/') || f.endsWith('/')) return false;
-                const baseName = f.split('/').pop().trim();
-                const lower = baseName.toLowerCase();
-                if (!lower.endsWith('.pptx') && !lower.endsWith('.ppt')) return false;
-                return leadingRegex.test(baseName);
-            });
-
-            if (!matchedFileName) {
-                throw new Error(`ZIP 파일(${zipFileName}) 내에서 교독문 ${n}번에 해당하는 PPTX 파일을 찾을 수 없습니다.`);
-            }
-
-            // 3. 매칭된 단일 PPTX 파일의 바이너리 Blob 생성
-            const ext = matchedFileName.toLowerCase().endsWith('.ppt') ? 'ppt' : 'pptx';
-            const pptxBlob = await zip.file(matchedFileName).async('blob');
-            const fileName = `교독문_${n}번.${ext}`;
+            const contentType = response.headers.get('content-type') || 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+            const rawBlob = await response.blob();
+            const pptxBlob = rawBlob.type ? rawBlob : new Blob([rawBlob], { type: contentType });
 
             return { blob: pptxBlob, fileName };
         }
 
-        // 분할 ZIP 다운로드 및 메모리 상 단일 PPTX 파일 실시간 추출 다운로드 함수
+        // 단일 교독문 PPTX 파일 직접 다운로드 함수
         async function downloadSingleGyodokPptx(gyodokNo) {
             const downloadBtn = document.getElementById('downloadGyodokBtn');
             const originalBtnHtml = downloadBtn ? downloadBtn.innerHTML : '';
@@ -6195,24 +6220,20 @@
             try {
                 if (downloadBtn) {
                     downloadBtn.disabled = true;
-                    downloadBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>ZIP 다운로드 및 압축 해제 중...</span>`;
+                    downloadBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>교독문 PPTX 다운로드 중...</span>`;
                 }
 
                 const result = await fetchGyodokBlob(gyodokNo);
                 if (!result || !result.blob) {
-                    throw new Error("교독문 파일을 추출하지 못했습니다.");
+                    throw new Error("교독문 파일을 불러오지 못했습니다.");
                 }
 
                 downloadBlobFile(result.blob, result.fileName);
-                showToast(`교독문 ${gyodokNo}번 PPTX 파일 다운로드가 완료되었습니다!`, 'success');
+                showToast(`${result.fileName} 다운로드가 완료되었습니다!`, 'success');
 
             } catch (err) {
                 console.error('[Gyodok Download Error]:', err);
-                if (err.isAuthFailure) {
-                    alert(`🚨 [시놀로지 NAS 로그인 인증 실패]\n\n아이디 또는 비밀번호가 올바르지 않습니다.\n\n⚠️ 시놀로지 서버의 "IP 자동 차단(Auto-Block)"을 방지하기 위해 작업이 중단되었습니다.\n\n[상세 메시지]\n${err.message}`);
-                } else {
-                    alert(`🚨 교독문 PPT 다운로드 실패:\n\n${err.message}`);
-                }
+                alert(`🚨 교독문 PPT 다운로드 실패:\n\n${err.message}`);
                 showToast(`교독문 PPT 다운로드 실패: ${err.message}`, 'error');
             } finally {
                 if (downloadBtn) {
@@ -6268,8 +6289,8 @@
             if (!detectedGyodokNo && Array.isArray(last15Results)) {
                 const gyItem = last15Results.find(r => r && r.id === 3);
                 if (gyItem && gyItem.value) {
-                    const m = gyItem.value.match(/\d+/);
-                    if (m) detectedGyodokNo = parseInt(m[0], 10);
+                    const parsedNo = extractGyodokNo(gyItem.value);
+                    if (parsedNo !== null) detectedGyodokNo = parsedNo;
                 }
             }
 
@@ -6371,9 +6392,6 @@
                     } catch (e) {
                         console.error('[일괄 다운로드] 교독문 수신 실패:', e);
                         failures.push(`교독문: ${e.message}`);
-                        if (e.isAuthFailure) {
-                            showToast('⚠️ 시놀로지 인증 실패로 인해 교독문 다운로드가 안전하게 중단되었습니다.', 'error');
-                        }
                     }
                 }
 

@@ -68,6 +68,7 @@ export function getCorsHeaders(request) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
+    'Access-Control-Expose-Headers': 'Content-Disposition, X-Target-Gyodok-No, X-Matched-Key, X-Storage-Source, X-Lookup-Method',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };

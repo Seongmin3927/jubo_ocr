@@ -5,6 +5,13 @@
  * 교독문 버킷: doore-resourse-kyodoke (바인딩명: R2_GYODOK)
  */
 
+import {
+  GYODOK_KEY_MAP,
+  GYODOK_MIN_NO,
+  GYODOK_MAX_NO,
+  verifyMatchedGyodokKey,
+} from './_gyodok-manifest.js';
+
 /**
  * R2 버킷에서 찬송가 PPT 파일 조회 및 다운로드
  * @param {object} env Cloudflare Functions Environment
@@ -111,50 +118,43 @@ export async function getHymnFromR2(env, hymnNo) {
   return null;
 }
 
-/**
- * 파일명 맨 앞의 교독문 번호가 요청 번호와 정확히 일치하는지 검사
- * (예: "116번 (구주강림-2).pptx" -> 116만 매칭, "050번 (시편 116편).pptx" -> 50만 매칭)
- * @param {string} objectKey R2 오브젝트 키
- * @param {number|string} gyodokNo 교독문 번호 (1~137)
- * @returns {boolean}
- */
-export function matchesGyodokNumber(objectKey, gyodokNo) {
-  const n = parseInt(gyodokNo, 10);
-  if (isNaN(n) || n < 1) return false;
+export { verifyMatchedGyodokKey as matchesGyodokNumber };
 
-  const baseName = String(objectKey || '').split('/').pop().trim();
-  const lower = baseName.toLowerCase();
-  if (!lower.endsWith('.pptx') && !lower.endsWith('.ppt')) return false;
+const PPTX_CONTENT_TYPE =
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const PPT_CONTENT_TYPE = 'application/vnd.ms-powerpoint';
 
-  const leadingRegex = new RegExp(`^(?:(?:개역개정판?|성시)?\\s*교독문[\\s_-]*)?0*${n}(?:번)?(?=$|[\\s_.\\-(])`, 'i');
-  return leadingRegex.test(baseName);
-}
-
-async function fetchMatchedPptxResult(bucket, key, n) {
-  const obj = await bucket.get(key);
-  if (!obj) return null;
-  const buffer = await obj.arrayBuffer();
-  const ext = key.toLowerCase().endsWith('.ppt') ? 'ppt' : 'pptx';
+function buildPptxStreamResult(obj, key, lookupMethod) {
+  const baseName = String(key || '').split('/').pop().trim();
+  const isLegacyPpt = baseName.toLowerCase().endsWith('.ppt');
   return {
-    buffer,
-    fileName: `교독문_${n}번.${ext}`,
-    contentType: ext === 'ppt'
-      ? 'application/vnd.ms-powerpoint'
-      : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    isZip: false,
-    matchedKey: key
+    body: obj.body,
+    size: typeof obj.size === 'number' ? obj.size : null,
+    etag: obj.httpEtag || null,
+    matchedKey: key,
+    fileName: baseName,
+    contentType:
+      obj.httpMetadata?.contentType ||
+      (isLegacyPpt ? PPT_CONTENT_TYPE : PPTX_CONTENT_TYPE),
+    lookupMethod,
   };
 }
 
 /**
- * R2 버킷에서 교독문 ZIP/PPTX 파일 조회 및 다운로드
+ * R2 버킷(doore-resourse-kyodoke)에서 교독문 PPTX 스트림 조회
+ * - 1차: 1~137번 표준 매니페스트로 O(1) 직행 get() (Class A list 호출 0회)
+ * - 2차: 버킷 파일명 변경 대비 접두사("{000}번") 폴백 조회
+ * - 3차: 하위 폴더 이동 대비 전체 스캔 폴백 (모든 단계에서 맨 앞 번호 이중 검증)
+ *
  * @param {object} env Cloudflare Functions Environment
  * @param {number|string} gyodokNo 교독문 번호 (1~137)
- * @param {string} zipFileName 대상 분할 ZIP 파일명
  */
-export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
-  const n = parseInt(gyodokNo, 10);
-  const numStr3 = String(n).padStart(3, '0');
+export async function getGyodokFromR2(env, gyodokNo) {
+  const n = typeof gyodokNo === 'number' ? gyodokNo : parseInt(gyodokNo, 10);
+  if (!Number.isInteger(n) || n < GYODOK_MIN_NO || n > GYODOK_MAX_NO) {
+    return null;
+  }
+
   const gyodokBucket =
     env.R2_GYODOK ||
     env['doore-resourse-kyodoke'] ||
@@ -162,87 +162,43 @@ export async function getGyodokFromR2(env, gyodokNo, zipFileName) {
     env.R2_BUCKET_GYODOK ||
     env.GYODOK;
 
-  const candidateZipNames = [
-    zipFileName,
-    `6-교독문 PPT/${zipFileName}`,
-    `교독문/${zipFileName}`,
-    `개역개정판 교독문/${zipFileName}`
-  ].filter(Boolean);
+  if (!gyodokBucket || typeof gyodokBucket.get !== 'function') {
+    return null;
+  }
 
-  // 1. R2 버킷 바인딩 사용 (우선 순위 1)
-  if (gyodokBucket && typeof gyodokBucket.get === 'function') {
-    // 1-A. 개별 PPTX 파일 접두사 빠른 조회 (예: "116번 ...")
-    if (typeof gyodokBucket.list === 'function' && !isNaN(n) && n >= 1) {
-      const prefixListed = await gyodokBucket.list({ prefix: `${numStr3}번`, limit: 20 });
-      if (prefixListed && Array.isArray(prefixListed.objects)) {
-        const fastMatch = prefixListed.objects.find(o => matchesGyodokNumber(o.key, n));
-        if (fastMatch) {
-          const result = await fetchMatchedPptxResult(gyodokBucket, fastMatch.key, n);
-          if (result) return result;
-        }
-      }
-    }
-
-    // 1-B. 분할 ZIP 파일 직접 조회
-    for (const name of candidateZipNames) {
-      const obj = await gyodokBucket.get(name);
-      if (obj) {
-        const buffer = await obj.arrayBuffer();
-        return {
-          buffer,
-          fileName: zipFileName,
-          contentType: 'application/zip',
-          isZip: true
-        };
-      }
-    }
-
-    // 1-C. 파일명 또는 폴더 구조 전체 탐색
-    if (typeof gyodokBucket.list === 'function') {
-      const listed = await gyodokBucket.list({ limit: 1000 });
-      if (listed && Array.isArray(listed.objects)) {
-        // ZIP 파일 매칭 탐색
-        const matchedZip = listed.objects.find(o => zipFileName && (o.key.includes(zipFileName) || o.key.endsWith(zipFileName)));
-        if (matchedZip) {
-          const obj = await gyodokBucket.get(matchedZip.key);
-          if (obj) {
-            const buffer = await obj.arrayBuffer();
-            return {
-              buffer,
-              fileName: zipFileName,
-              contentType: 'application/zip',
-              isZip: true
-            };
-          }
-        }
-
-        // 개별 PPTX 파일 매칭 탐색 (파일명 맨 앞 번호 기준 엄격 매칭)
-        const matchedPptx = listed.objects.find(o => matchesGyodokNumber(o.key, n));
-        if (matchedPptx) {
-          const result = await fetchMatchedPptxResult(gyodokBucket, matchedPptx.key, n);
-          if (result) return result;
-        }
-      }
+  // 1차: O(1) 표준 키 직행 조회 (R2 Class B get 1회)
+  const exactKey = GYODOK_KEY_MAP[n];
+  if (exactKey && verifyMatchedGyodokKey(exactKey, n)) {
+    const obj = await gyodokBucket.get(exactKey);
+    if (obj) {
+      return buildPptxStreamResult(obj, exactKey, 'direct');
     }
   }
 
-  // 2. R2 Public Access URL (r2.dev 또는 커스텀 도메인 환경변수)
-  const publicUrl = env.R2_GYODOK_URL || env.R2_GYODOK_PUBLIC_URL || env.R2_PUBLIC_URL;
-  if (publicUrl) {
-    const base = publicUrl.replace(/\/+$/, '');
-    for (const name of candidateZipNames) {
-      try {
-        const res = await fetch(`${base}/${encodeURIComponent(name)}`);
-        if (res.ok) {
-          const buffer = await res.arrayBuffer();
-          return {
-            buffer,
-            fileName: zipFileName,
-            contentType: 'application/zip',
-            isZip: true
-          };
-        }
-      } catch (e) {}
+  // 2차: 향후 버킷 파일 부제가 수정된 경우 대비 접두사 조회
+  if (typeof gyodokBucket.list === 'function') {
+    const pad3 = String(n).padStart(3, '0');
+    const prefixListed = await gyodokBucket.list({ prefix: `${pad3}번`, limit: 10 });
+    const prefixMatch = (prefixListed?.objects || []).find((o) =>
+      verifyMatchedGyodokKey(o.key, n)
+    );
+    if (prefixMatch) {
+      const obj = await gyodokBucket.get(prefixMatch.key);
+      if (obj) {
+        return buildPptxStreamResult(obj, prefixMatch.key, 'prefix-fallback');
+      }
+    }
+
+    // 3차: 하위 폴더 구조로 이동된 경우 대비 전체 스캔 폴백
+    const fullListed = await gyodokBucket.list({ limit: 1000 });
+    const scanMatch = (fullListed?.objects || []).find((o) =>
+      verifyMatchedGyodokKey(o.key, n)
+    );
+    if (scanMatch) {
+      const obj = await gyodokBucket.get(scanMatch.key);
+      if (obj) {
+        return buildPptxStreamResult(obj, scanMatch.key, 'scan-fallback');
+      }
     }
   }
 
